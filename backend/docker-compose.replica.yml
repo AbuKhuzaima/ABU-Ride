@@ -1,0 +1,104 @@
+version: '3.8'
+
+# ABU Ride - Local Real MongoDB Replica Set Environment
+#
+# PURPOSE:
+# Provides a single-node MongoDB 6.0 replica set on port 27017 for running real
+# multi-document transaction, replica set fencing, and concurrency tests.
+#
+# SECURITY NOTICE:
+# This configuration is strictly for automated verification, CI, and local development.
+# Transport Layer Security (TLS/SSL) and authentication are intentionally disabled.
+# DO NOT expose port 27017 to untrusted public networks or production environments.
+#
+# NETWORK REACHABILITY:
+# - Host machine (e.g., pytest running on Windows/Linux host):
+#     mongodb://localhost:27017/?replicaSet=rs0&directConnection=true
+#   Note: The replica set member is configured as "localhost:27017" so client drivers
+#   on the host machine can resolve the primary replica set member directly.
+# - Docker network (e.g., containers running inside docker-compose):
+#     mongodb://mongodb-replica:27017/?replicaSet=rs0
+#
+# USAGE:
+#   docker compose -f backend/docker-compose.replica.yml up -d
+#   TEST_MONGO_URI="mongodb://localhost:27017/?replicaSet=rs0&directConnection=true" pytest tests -v -W error
+#   docker compose -f backend/docker-compose.replica.yml down -v
+
+services:
+  mongodb-replica:
+    image: mongo:6.0
+    container_name: abu_ride_mongo_replica
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_replica_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # Automated Replica Set Initiator
+  # Runs once, executes rs.initiate() idempotently, waits up to 30s for primary readiness,
+  # and exits 0 on success or exits 1 with diagnostic logging on failure.
+  mongodb-initiator:
+    image: mongo:6.0
+    container_name: abu_ride_mongo_initiator
+    restart: "no"
+    depends_on:
+      mongodb-replica:
+        condition: service_healthy
+    entrypoint: >
+      bash -c '
+        set -e
+        echo "[INITIATOR] Connecting to MongoDB at mongodb-replica:27017..."
+        mongosh --host mongodb-replica:27017 --eval '\''
+          let status = null;
+          try {
+            status = rs.status();
+          } catch (e) {
+            // Not yet initiated
+          }
+
+          if (!status || status.ok !== 1) {
+            print("[INITIATOR] Initiating replica set rs0 with member localhost:27017...");
+            let initRes = rs.initiate({
+              _id: "rs0",
+              members: [{ _id: 0, host: "localhost:27017" }]
+            });
+            if (initRes.ok !== 1 && initRes.codeName !== "AlreadyInitialized") {
+              print("[INITIATOR ERROR] rs.initiate failed: " + JSON.stringify(initRes));
+              quit(1);
+            }
+            print("[INITIATOR] rs.initiate returned: " + JSON.stringify(initRes));
+          } else {
+            print("[INITIATOR] Replica set rs0 is already initiated.");
+          }
+
+          print("[INITIATOR] Waiting up to 30s for replica set primary readiness...");
+          let isPrimaryReady = false;
+          for (let i = 0; i < 30; i++) {
+            let hello = db.hello();
+            if (hello && hello.isWritablePrimary) {
+              print("[INITIATOR SUCCESS] Primary is active and writable (election complete).");
+              isPrimaryReady = true;
+              break;
+            }
+            print("[INITIATOR] Still waiting for primary election... (" + (i + 1) + "s)");
+            sleep(1000);
+          }
+
+          if (!isPrimaryReady) {
+            print("[INITIATOR ERROR] Timed out waiting for primary election after 30 seconds.");
+            quit(1);
+          }
+        '\''
+        echo "[INITIATOR] Replica set rs0 is verified and ready for connections."
+      '
+
+volumes:
+  mongo_replica_data:
+    driver: local

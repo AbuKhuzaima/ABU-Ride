@@ -1,0 +1,2773 @@
+openapi: 3.1.0
+info:
+  title: ABU Ride API
+  version: 0.2.0-milestone3b.4
+  description: |
+    Formal OpenAPI 3.1.0 specification for the Ahmadu Bello University (ABU) Intra-Campus
+    Ride-Hailing Platform backend. Purpose-built for the collegiate ecosystem of Samaru
+    and Kongo campuses.
+    
+    This specification documents exclusively verified, currently implemented HTTP endpoints
+    in the Flask application as audited during Milestone 4.0.1.
+  contact:
+    name: ABU Ride Core Engineering Team
+    email: support@abu.edu.ng
+servers:
+  - url: http://localhost:5000/api/v1
+    description: Local development / test server
+  - url: /api/v1
+    description: Current host deployment base path
+
+tags:
+  - name: Authentication
+    description: Registration, session authentication, and role authorization
+  - name: Landmarks
+    description: Official campus landmarks and geospatial discovery
+  - name: Quotes
+    description: Route distance estimation, fare calculation, and cryptographic price locking
+  - name: Rides
+    description: Ride booking, lifecycle transitions, and passenger/driver coordination
+  - name: Drivers
+    description: Driver telemetry ingestion, offer discovery, and operational dispatch
+  - name: Health
+    description: System health and database connectivity diagnostics
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: System health and database ping diagnostics
+      description: |
+        Returns the operational status of the ABU Ride API service and its active MongoDB connection.
+        Does not require authentication.
+      operationId: getHealthCheck
+      responses:
+        '200':
+          description: Service is healthy and database is connected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                service: ABU Ride API
+                status: healthy
+                version: 0.2.0-milestone2
+                timestamp: "2026-10-28T14:59:04.490944+00:00"
+                components:
+                  api:
+                    status: up
+                  database:
+                    status: connected
+                    database: abu_ride
+
+  /auth/register:
+    post:
+      tags:
+        - Authentication
+      summary: Register a new student or staff passenger account
+      description: |
+        Public registration endpoint. Allows prospective riders to register using institutional
+        credentials (matriculation number for students, staff ID for staff).
+        
+        SECURITY ENFORCEMENT: Public registration strictly forbids self-assignment of privileged
+        roles (`DRIVER` or `ADMIN`). Attempting to register with these roles returns HTTP 403.
+      operationId: registerUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              full_name: Fatima Usman
+              email: fatima.usman@abu.edu.ng
+              phone: "+2348031234567"
+              password: SecurePassword123!
+              role: STUDENT
+              matric_number: U22CS1010
+              campus_residence: Amina Hall
+      responses:
+        '201':
+          description: User registered successfully
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - message
+                  - user
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: User registered successfully.
+                  user:
+                    $ref: '#/components/schemas/User'
+        '400':
+          description: Validation error in submitted fields
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Validation failed on submitted fields.
+                  details:
+                    matric_number: Matriculation number is required for student registration.
+        '403':
+          description: Attempted self-assignment of privileged role (DRIVER or ADMIN)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PRIVILEGED_ROLE_REGISTRATION_DENIED
+                  message: Public registration cannot grant privileged role 'DRIVER'. Driver onboarding requires institutional vetting with ABU Security; Admin roles are provisioned internally.
+        '409':
+          description: Unique constraint collision (email, phone, matric_number, staff_number)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RESOURCE_CONFLICT
+                  message: An account with this email already exists.
+                  details:
+                    field: email
+
+  /auth/login:
+    post:
+      tags:
+        - Authentication
+      summary: Authenticate user credentials and obtain JWT access token
+      description: |
+        Authenticates a user via email, normalized Nigerian phone number, or matriculation/staff number
+        paired with their plaintext password. Returns a stateless HMAC-SHA256 JWT bearer token.
+      operationId: loginUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              identifier: fatima.usman@abu.edu.ng
+              password: SecurePassword123!
+      responses:
+        '200':
+          description: Authentication successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+              example:
+                message: Authentication successful.
+                access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                token_type: Bearer
+                expires_in_minutes: 1440
+                user:
+                  id: 660c1a2f1b8a9c0012a1b001
+                  full_name: Fatima Usman
+                  email: fatima.usman@abu.edu.ng
+                  phone: "+2348031234567"
+                  role: STUDENT
+                  matric_number: U22CS1010
+                  staff_number: null
+                  campus_residence: Amina Hall
+                  is_active: true
+                  created_at: "2026-10-28T14:00:00+00:00"
+        '400':
+          description: Missing identifier or password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Both login identifier (email/phone/matric) and password are required.
+        '401':
+          description: Invalid login credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Invalid login credentials provided.
+        '403':
+          description: Account suspended or inactive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ACCOUNT_INACTIVE
+                  message: This account is currently suspended or inactive.
+
+  /auth/me:
+    get:
+      tags:
+        - Authentication
+      summary: Retrieve current authenticated user profile
+      description: |
+        Returns sanitized user profile details from the database corresponding to the caller's JWT.
+      operationId: getCurrentUserProfile
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: User profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - user
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+        '401':
+          description: Missing, invalid, or expired JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/protected-driver-test:
+    get:
+      tags:
+        - Authentication
+      summary: Test endpoint verifying DRIVER or ADMIN RBAC gate
+      description: |
+        Diagnostic route enforcing `@roles_required("DRIVER", "ADMIN")`. Returns HTTP 403 for passengers.
+      operationId: getDriverProtectedTest
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Caller has authorized operator role
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: "Welcome, authorized operator Garba Usman (Role: DRIVER)."
+        '403':
+          description: Insufficient role permissions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/protected-admin-test:
+    get:
+      tags:
+        - Authentication
+      summary: Test endpoint verifying ADMIN RBAC gate
+      description: |
+        Diagnostic route enforcing `@roles_required("ADMIN")`. Returns HTTP 403 for non-admins.
+      operationId: getAdminProtectedTest
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Caller has administrator role
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: Welcome, system administrator Officer Abdullahi.
+        '403':
+          description: Insufficient role permissions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /landmarks:
+    get:
+      tags:
+        - Landmarks
+      summary: List campus landmarks with optional filtering
+      description: |
+        Returns pre-seeded campus landmarks. Can be filtered by campus (`SAMARU` or `KONGO`)
+        and active status. Does not require authentication.
+      operationId: listLandmarks
+      parameters:
+        - name: campus
+          in: query
+          required: false
+          description: Campus filter (`SAMARU` or `KONGO`, case-insensitive)
+          schema:
+            type:
+              - string
+              - "null"
+            enum: [SAMARU, KONGO, samaru, kongo]
+        - name: is_active
+          in: query
+          required: false
+          description: Active filter (`true` [default], `false`, or `all`)
+          schema:
+            type:
+              - string
+              - "null"
+            enum: ["true", "false", "all"]
+            default: "true"
+      responses:
+        '200':
+          description: Landmarks retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LandmarkListResponse'
+        '400':
+          description: Invalid query parameter values
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /landmarks/{identifier}:
+    get:
+      tags:
+        - Landmarks
+      summary: Retrieve a single campus landmark
+      description: |
+        Finds a landmark by its 24-character hexadecimal ObjectId or uppercase landmark code
+        (e.g., `LND_SAMARU_NORTH_GATE`). Does not require authentication.
+      operationId: getLandmark
+      parameters:
+        - name: identifier
+          in: path
+          required: true
+          description: 24-character hex ObjectId or landmark code string
+          schema:
+            type:
+              - string
+              - "null"
+      responses:
+        '200':
+          description: Landmark found
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - landmark
+                properties:
+                  landmark:
+                    $ref: '#/components/schemas/Landmark'
+        '404':
+          description: Landmark not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /quotes:
+    post:
+      tags:
+        - Quotes
+      summary: Generate deterministic fare quote with cryptographic price lock
+      description: |
+        Computes road network routing between two distinct campus landmarks, evaluates pricing
+        parameters for the specified vehicle category, and signs the quote using HMAC-SHA256.
+        
+        Publicly accessible. If a valid `Authorization: Bearer <token>` header is present,
+        the quote is bound to that user. If unauthenticated, the server issues a `guest_booking_token`
+        in the response body.
+        
+        POLICIES:
+        - Same origin and destination rejected (400).
+        - Cross-campus trips (Samaru <-> Kongo) rejected for intra-campus service (400).
+        - Motorcycle transport rejected under campus safety regulations (422 `MOTORCYCLE_SERVICE_DISABLED`).
+      operationId: requestFareQuote
+      security:
+        - BearerAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuoteRequest'
+            example:
+              pickup_code: LND_SAMARU_NORTH_GATE
+              destination_code: LND_SAMARU_SENATE
+              vehicle_category: TRICYCLE
+      responses:
+        '201':
+          description: Fare quote generated and locked successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteResponse'
+        '400':
+          description: Validation error (e.g. identical origin/destination or cross-campus request)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Specified pickup or destination landmark does not exist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Motorcycle service disabled by policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: MOTORCYCLE_SERVICE_DISABLED
+                  message: Motorcycle passenger transport is currently restricted under campus safety policies.
+                  details:
+                    category: MOTORCYCLE
+                    policy_reason: Motorcycle operations require formal verification with ABU Directorate of Security.
+        '502':
+          description: Routing service error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Campus OSRM routing provider unreachable or timed out
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /quotes/{quote_id}:
+    get:
+      tags:
+        - Quotes
+      summary: Retrieve fare quote details and verify cryptographic integrity
+      description: |
+        Fetches an existing quote by its 24-character hex ObjectId, re-verifies its HMAC-SHA256
+        price lock hash, and evaluates expiration.
+        
+        OWNERSHIP: If the quote was created by an authenticated user, only that user or an ADMIN
+        may view it.
+      operationId: getQuoteDetails
+      security:
+        - BearerAuth: []
+        - {}
+      parameters:
+        - name: quote_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      responses:
+        '200':
+          description: Fare quote retrieved and verified
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - quote
+                properties:
+                  quote:
+                    $ref: '#/components/schemas/Quote'
+        '400':
+          description: Malformed quote ID format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required to view private fare quote
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Permission denied viewing another user's private quote
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Quote not found or expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Cryptographic price lock tampered or corrupted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PRICE_LOCK_TAMPERED
+                  message: Fare quote has been tampered with or corrupted.
+
+  /rides/book:
+    post:
+      tags:
+        - Rides
+      summary: Book a ride from an unexpired, verified fare quote
+      description: |
+        Converts an unexpired fare quote into an active ride booking in `REQUESTING` status.
+        
+        IDEMPOTENCY: Requires `Idempotency-Key` header (16 to 128 printable ASCII characters).
+        Network retries with identical key and payload safely return the previously created ride.
+        
+        GUEST RIDERS: Unauthenticated guests must provide the `guest_booking_token` issued
+        at quote creation via the `X-Guest-Token` header, `Guest-Booking-Token` header,
+        or in the JSON request body.
+      operationId: bookRide
+      security:
+        - BearerAuth: []
+        - GuestAuth: []
+        - {}
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Unique client-generated transaction token (16 to 128 printable ASCII characters)
+          schema:
+            type:
+              - string
+              - "null"
+            minLength: 16
+            maxLength: 128
+        - name: X-Guest-Token
+          in: header
+          required: false
+          description: Cryptographic guest booking token for unauthenticated riders
+          schema:
+            type:
+              - string
+              - "null"
+        - name: Guest-Booking-Token
+          in: header
+          required: false
+          description: Alternative header for guest booking token
+          schema:
+            type:
+              - string
+              - "null"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RideBookingRequest'
+            example:
+              quote_id: 671fd6251410f8fa8bc3201a
+              notes: Waiting near North Gate security booth
+      responses:
+        '201':
+          description: Ride successfully created or idempotent replay returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RideResponse'
+        '400':
+          description: Missing or invalid Idempotency-Key or request payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required or invalid guest booking token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Quote belongs to another user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Fare quote not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Quote already consumed or conflicting idempotency payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: QUOTE_ALREADY_CONSUMED
+                  message: This fare quote has already been used to create a ride booking.
+        '422':
+          description: Quote expired or price lock corrupted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/active:
+    get:
+      tags:
+        - Rides
+      summary: Active ride recovery for mobile app session rehydration
+      description: |
+        Retrieves the caller's currently active (non-terminal) ride as passenger or assigned driver.
+        Used for mobile app startup and crash recovery to re-establish active ride state without
+        requiring local client persistence.
+        
+        Returns `{"active_ride": null}` if no ride is currently active.
+      operationId: getActiveRide
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Active ride state retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveRideResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{ride_id}:
+    get:
+      tags:
+        - Rides
+      summary: Retrieve detailed ride status and trip metrics
+      description: |
+        Returns the sanitized ride record.
+        
+        AUTHORIZATION: Allowed strictly for:
+        1. The ride's passenger.
+        2. The assigned driver.
+        3. An administrator.
+        4. A guest rider presenting a matching `X-Guest-Token`.
+      operationId: getRideDetails
+      security:
+        - BearerAuth: []
+        - GuestAuth: []
+        - {}
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+        - name: X-Guest-Token
+          in: header
+          required: false
+          description: Token matching guest quote for guest rides
+          schema:
+            type:
+              - string
+              - "null"
+      responses:
+        '200':
+          description: Ride details retrieved successfully
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - ride
+                properties:
+                  ride:
+                    $ref: '#/components/schemas/Ride'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Unauthorized to view another passenger's ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Ride not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/available-offers:
+    get:
+      tags:
+        - Drivers
+      summary: Discover requesting rides available for the authenticated driver
+      description: |
+        Retrieves active rides in `REQUESTING` status matching the driver's approved vehicle category
+        and authorized campuses.
+        
+        PRIVACY & PII MINIMIZATION: Passenger full name, phone number, matriculation number,
+        and staff number are completely omitted from response documents.
+      operationId: listAvailableOffers
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Available ride opportunities retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailableOffersResponse'
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Caller is not a driver or administrator
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{ride_id}/accept:
+    post:
+      tags:
+        - Drivers
+      summary: Atomically accept a ride offer (Driver only)
+      description: |
+        Transitions ride status from `REQUESTING` to `DRIVER_ASSIGNED`.
+        
+        FENCING & CONCURRENCY:
+        - Atomically locks `driver_profiles.active_ride_id`.
+        - Assigns driver and vehicle information to `rides` document with fencing attempt token.
+        - Idempotent replay: Calling accept again on a ride already won by this driver returns 200.
+        - Fails with 409 if another driver won the race condition or if driver is already busy.
+      operationId: acceptRide
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RideAcceptRequest'
+      responses:
+        '200':
+          description: Ride successfully accepted or already accepted by caller
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - message
+                  - ride
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: Ride accepted successfully.
+                  ride:
+                    $ref: '#/components/schemas/Ride'
+        '403':
+          description: Driver profile is not approved, suspended, or vehicle category mismatched
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: DRIVER_NOT_APPROVED
+                  message: "Driver is not eligible to accept this ride: DRIVER_NOT_APPROVED."
+        '404':
+          description: Ride or dispatch offer not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Ride already claimed, driver busy, or offer expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: RIDE_NOT_AVAILABLE
+                  message: "Ride '671fd6251410f8fa8bc3201f' is not available for acceptance (current status: 'DRIVER_ASSIGNED')."
+
+  /rides/{ride_id}/arrive:
+    post:
+      tags:
+        - Drivers
+      summary: Confirm driver arrival at pickup landmark (Driver only)
+      description: |
+        Transitions ride from `DRIVER_ASSIGNED` to `DRIVER_ARRIVED`.
+        
+        GEOFENCE PROXIMITY ENFORCEMENT:
+        - Validates driver coordinates against pickup landmark coordinates.
+        - Calculated Haversine distance must be within `ARRIVAL_RADIUS_METERS` (default <= 100m).
+        - Telemetry must be fresh (<= 120s old).
+        - Coordinates may be passed in JSON body or taken from driver's last recorded location.
+      operationId: arriveRide
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DriverArrivalRequest'
+            example:
+              latitude: 11.15782
+              longitude: 7.64811
+              timestamp: "2026-10-28T14:12:00+00:00"
+      responses:
+        '200':
+          description: Driver arrival verified and recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RideArrivalResponse'
+        '403':
+          description: Caller is not the assigned driver or admin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Invalid state transition (ride not in DRIVER_ASSIGNED status)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Driver outside 100m arrival radius or missing location data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: ARRIVAL_GEOFENCE_NOT_MET
+                  message: Driver is outside the permitted arrival radius (145.2m > 100.0m).
+                  details:
+                    calculated_distance_meters: 145.2
+                    geofence_threshold_meters: 100.0
+                    is_within_geofence: false
+
+  /rides/{ride_id}/start:
+    post:
+      tags:
+        - Drivers
+      summary: Start trip (Driver only)
+      description: |
+        Transitions ride from `DRIVER_ARRIVED` to `TRIP_IN_PROGRESS`.
+        Validates caller is assigned driver and ride is in `DRIVER_ARRIVED` status.
+      operationId: startTrip
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      responses:
+        '200':
+          description: Trip started successfully or already in progress
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - message
+                  - ride
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: Trip started successfully.
+                  ride:
+                    $ref: '#/components/schemas/Ride'
+        '403':
+          description: Caller is not the assigned driver
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Invalid transition (driver has not arrived yet)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{ride_id}/complete:
+    post:
+      tags:
+        - Drivers
+      summary: Complete trip and release driver concurrency lock (Driver only)
+      description: |
+        Transitions ride from `TRIP_IN_PROGRESS` to `COMPLETED`.
+        Atomically clears `active_ride_id` in `driver_profiles` and sets `is_available = True`.
+      operationId: completeTrip
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      responses:
+        '200':
+          description: Trip marked completed and driver lock released
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - message
+                  - ride
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: Trip completed successfully.
+                  ride:
+                    $ref: '#/components/schemas/Ride'
+        '403':
+          description: Caller is not the assigned driver
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Trip is not currently in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{ride_id}/cancel:
+    post:
+      tags:
+        - Rides
+      summary: Cancel a ride booking (Passenger, Driver, or Admin)
+      description: |
+        Cancels a ride according to actor permissions:
+        - **Passenger / Admin:** Ride transitions to `CANCELLED`. If a driver was assigned,
+          their driver profile lock is atomically released. In-progress trips cannot be cancelled
+          by passengers (409).
+        - **Driver:** Driver lock is released; the ride is atomically re-queued to `REQUESTING`
+          for re-dispatch to another campus operator.
+      operationId: cancelRide
+      security:
+        - BearerAuth: []
+        - GuestAuth: []
+        - {}
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+        - name: X-Guest-Token
+          in: header
+          required: false
+          description: Guest booking token for guest rides
+          schema:
+            type:
+              - string
+              - "null"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RideCancelRequest'
+            example:
+              reason: Passenger had to leave for lecture
+      responses:
+        '200':
+          description: Ride successfully cancelled or re-queued for dispatch
+          content:
+            application/json:
+              schema:
+                type:
+                  - object
+                  - "null"
+                required:
+                  - message
+                  - ride
+                properties:
+                  message:
+                    type:
+                      - string
+                      - "null"
+                    example: Ride booking cancelled successfully.
+                  ride:
+                    $ref: '#/components/schemas/Ride'
+        '401':
+          description: Authentication or guest token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not authorized to cancel this ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Trip is already completed or already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{ride_id}/location:
+    post:
+      tags:
+        - Drivers
+      summary: Ingest driver location for a specific active ride (Driver only)
+      description: |
+        Ingests real-time driver coordinates for an active ride.
+        Enforces monotonic timestamp ordering (`last_location.timestamp < ts`) and update throttling.
+        Broadcasts `driver_location_updated` in real time to WebSocket room `ride_<ride_id>`.
+      operationId: updateRideLocation
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DriverLocationRequest'
+            example:
+              latitude: 11.15785
+              longitude: 7.64812
+              heading: 180.0
+              speed: 22.0
+              timestamp: "2026-10-28T14:12:00+00:00"
+      responses:
+        '200':
+          description: Location ingested and broadcast successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverLocationResponse'
+        '403':
+          description: Caller is not the assigned driver
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Ride is in terminal status (COMPLETED or CANCELLED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Out-of-order timestamp or stale coordinates (> 120s)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: OUT_OF_ORDER_LOCATION
+                  message: Out-of-order or superseded location update rejected.
+        '429':
+          description: Rate limit exceeded (updates faster than 0.5s interval)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{ride_id}/navigation-route:
+    post:
+      tags:
+        - Drivers
+      summary: Get the assigned driver's current road-navigation leg
+      description: |
+        Returns a real OSRM GeoJSON LineString only to the driver currently assigned to
+        an active ride. DRIVER_ASSIGNED routes to pickup; TRIP_IN_PROGRESS routes to the
+        destination. The response reports road navigation unavailable without fabricated
+        geometry or ETA when OSRM cannot provide a road route.
+      operationId: getDriverNavigationRoute
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: ride_id
+          in: path
+          required: true
+          description: 24-character hexadecimal ObjectId
+          schema:
+            type:
+              - string
+              - "null"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - latitude
+                - longitude
+              properties:
+                latitude:
+                  type: number
+                  minimum: -90
+                  maximum: 90
+                longitude:
+                  type: number
+                  minimum: -180
+                  maximum: 180
+            example:
+              latitude: 11.1504556
+              longitude: 7.6600669
+      responses:
+        '200':
+          description: Current active road-navigation leg or an unavailable-road response
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required:
+                      - road_navigation_available
+                      - message
+                      - ride_id
+                      - target
+                      - target_name
+                    properties:
+                      road_navigation_available:
+                        type: boolean
+                        const: false
+                      message:
+                        type: string
+                      ride_id:
+                        type: string
+                      target:
+                        type: string
+                        enum: [pickup, destination]
+                      target_name:
+                        type: string
+                  - type: object
+                    required:
+                      - road_navigation_available
+                      - ride_id
+                      - status
+                      - target
+                      - target_name
+                      - distance_meters
+                      - duration_seconds
+                      - geometry
+                    properties:
+                      road_navigation_available:
+                        type: boolean
+                        const: true
+                      ride_id:
+                        type: string
+                      status:
+                        type: string
+                        enum: [DRIVER_ASSIGNED, TRIP_IN_PROGRESS]
+                      target:
+                        type: string
+                        enum: [pickup, destination]
+                      target_name:
+                        type: string
+                      distance_meters:
+                        type: integer
+                        minimum: 1
+                      duration_seconds:
+                        type: integer
+                        minimum: 1
+                      geometry:
+                        type: object
+                        required: [type, coordinates]
+                        properties:
+                          type:
+                            type: string
+                            const: LineString
+                          coordinates:
+                            type: array
+                            minItems: 2
+                            items:
+                              type: array
+                              minItems: 2
+                              maxItems: 2
+                              items:
+                                type: number
+            examples:
+              roadRoute:
+                summary: Road route to pickup
+                value:
+                  road_navigation_available: true
+                  ride_id: 507f1f77bcf86cd799439011
+                  status: DRIVER_ASSIGNED
+                  target: pickup
+                  target_name: Samaru Main Gate
+                  distance_meters: 3300
+                  duration_seconds: 360
+                  geometry:
+                    type: LineString
+                    coordinates:
+                      - [7.6600669, 11.1504556]
+                      - [7.6435, 11.161]
+              roadUnavailable:
+                summary: Road service unavailable
+                value:
+                  road_navigation_available: false
+                  message: Road navigation is unavailable. Showing trip locations only.
+                  ride_id: 507f1f77bcf86cd799439011
+                  target: pickup
+                  target_name: Samaru Main Gate
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Caller is not the driver assigned to this ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Ride was not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Ride is not in a navigable active status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Invalid ride identifier or driver coordinates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /drivers/location:
+    post:
+      tags:
+        - Drivers
+      summary: Ingest general driver telemetry update (Driver only)
+      description: |
+        Ingests driver GPS coordinates into `driver_profiles.last_location`.
+        If the driver currently holds an `active_ride_id`, automatically emits the coordinate
+        update to the corresponding WebSocket ride room.
+      operationId: updateDriverLocation
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DriverLocationRequest'
+            example:
+              latitude: 11.15785
+              longitude: 7.64812
+              heading: 180.0
+              speed: 22.0
+              timestamp: "2026-10-28T14:12:00+00:00"
+      responses:
+        '200':
+          description: Driver location updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverLocationResponse'
+        '400':
+          description: Invalid payload or coordinates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Driver account not approved, suspended, or inactive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Out-of-order timestamp or stale coordinates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /drivers/profile:
+    get:
+      tags:
+        - Drivers
+      summary: Retrieve caller's driver operational profile (Driver only)
+      description: |
+        Returns the authenticated driver's operational profile (approval status, availability,
+        vehicle category, vehicle details, authorized campuses) with strict data minimization.
+        Excludes sensitive KYC records (driver license scans, park permit numbers, administrative approval metadata).
+      operationId: getDriverProfile
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Driver profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfileResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden - Caller lacks DRIVER or ADMIN role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Driver profile not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /drivers/availability:
+    post:
+      tags:
+        - Drivers
+      summary: Update driver availability state (Driver only)
+      description: |
+        Explicitly updates the driver's online/offline availability. Re-verifies administrative vetting,
+        prevents going offline while assigned to active trips (HTTP 409 Conflict), and safely cancels
+        outstanding dispatch offers when going offline.
+      operationId: updateDriverAvailability
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DriverAvailabilityRequest'
+            example:
+              is_available: true
+      responses:
+        '200':
+          description: Driver availability updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverAvailabilityResponse'
+        '400':
+          description: Invalid request payload or missing is_available boolean
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden - Driver suspended, inactive, or not approved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Driver profile not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Cannot go offline while assigned to an active trip
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type:
+        - http
+        - "null"
+      scheme: bearer
+      bearerFormat: JWT
+      description: Standard HMAC-SHA256 JWT access token issued at `/auth/login`.
+    GuestAuth:
+      type:
+        - apiKey
+        - "null"
+      in: header
+      name: X-Guest-Token
+      description: Cryptographic guest booking token issued in `/quotes` response for unauthenticated riders.
+
+  schemas:
+    ErrorResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - error
+      properties:
+        error:
+          type:
+            - object
+            - "null"
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type:
+                - string
+                - "null"
+              example: VALIDATION_ERROR
+            message:
+              type:
+                - string
+                - "null"
+              example: Validation failed on submitted fields.
+            details:
+              type:
+                - object
+                - "null"
+              additionalProperties: true
+              example:
+                field: email
+
+    User:
+      type:
+        - object
+        - "null"
+      required:
+        - id
+        - full_name
+        - email
+        - phone
+        - role
+        - is_active
+        - created_at
+      properties:
+        id:
+          type:
+            - string
+            - "null"
+          example: 660c1a2f1b8a9c0012a1b001
+        full_name:
+          type:
+            - string
+            - "null"
+          example: Fatima Usman
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+          example: fatima.usman@abu.edu.ng
+        phone:
+          type:
+            - string
+            - "null"
+          example: "+2348031234567"
+        role:
+          type:
+            - string
+            - "null"
+          enum: [STUDENT, STAFF, DRIVER, ADMIN]
+          example: STUDENT
+        matric_number:
+          type:
+            - string
+            - "null"
+          example: U22CS1010
+        staff_number:
+          type:
+            - string
+            - "null"
+          example: null
+        campus_residence:
+          type:
+            - string
+            - "null"
+          example: Amina Hall
+        is_active:
+          type:
+            - boolean
+            - "null"
+          example: true
+        created_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-10-28T14:00:00+00:00"
+
+    RegisterRequest:
+      type:
+        - object
+        - "null"
+      required:
+        - full_name
+        - email
+        - phone
+        - password
+        - role
+      properties:
+        full_name:
+          type:
+            - string
+            - "null"
+          minLength: 3
+          maxLength: 100
+          example: Fatima Usman
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+          maxLength: 120
+          example: fatima.usman@abu.edu.ng
+        phone:
+          type:
+            - string
+            - "null"
+          description: Nigerian local format (080...) or international format (+234...)
+          example: "+2348031234567"
+        password:
+          type:
+            - string
+            - "null"
+          format: password
+          minLength: 8
+          maxLength: 128
+          example: SecurePassword123!
+        role:
+          type:
+            - string
+            - "null"
+          enum: [STUDENT, STAFF]
+          description: Public registration permits only STUDENT or STAFF
+          example: STUDENT
+        matric_number:
+          type:
+            - string
+            - "null"
+          minLength: 5
+          maxLength: 30
+          description: Required if role is STUDENT
+          example: U22CS1010
+        staff_number:
+          type:
+            - string
+            - "null"
+          minLength: 4
+          maxLength: 30
+          description: Required if role is STAFF
+          example: STF-9821
+        campus_residence:
+          type:
+            - string
+            - "null"
+          maxLength: 100
+          example: Amina Hall
+
+    LoginRequest:
+      type:
+        - object
+        - "null"
+      required:
+        - identifier
+        - password
+      properties:
+        identifier:
+          type:
+            - string
+            - "null"
+          maxLength: 120
+          description: Email address, phone number, or matriculation/staff number
+          example: fatima.usman@abu.edu.ng
+        password:
+          type:
+            - string
+            - "null"
+          format: password
+          maxLength: 128
+          example: SecurePassword123!
+
+    AuthResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - message
+        - access_token
+        - token_type
+        - expires_in_minutes
+        - user
+      properties:
+        message:
+          type:
+            - string
+            - "null"
+          example: Authentication successful.
+        access_token:
+          type:
+            - string
+            - "null"
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        token_type:
+          type:
+            - string
+            - "null"
+          example: Bearer
+        expires_in_minutes:
+          type:
+            - integer
+            - "null"
+          example: 1440
+        user:
+          $ref: '#/components/schemas/User'
+
+    Landmark:
+      type:
+        - object
+        - "null"
+      required:
+        - id
+        - code
+        - name
+        - campus
+        - location
+        - is_active
+      properties:
+        id:
+          type:
+            - string
+            - "null"
+          example: 660c1b4f1b8a9c0012a1b010
+        code:
+          type:
+            - string
+            - "null"
+          example: LND_SAMARU_NORTH_GATE
+        name:
+          type:
+            - string
+            - "null"
+          example: Samaru North Gate
+        campus:
+          type:
+            - string
+            - "null"
+          enum: [SAMARU, KONGO]
+          example: SAMARU
+        location:
+          type:
+            - object
+            - "null"
+          required:
+            - type
+            - coordinates
+          properties:
+            type:
+              type:
+                - string
+                - "null"
+              example: Point
+            coordinates:
+              type:
+                - array
+                - "null"
+              items:
+                type:
+                  - number
+                  - "null"
+              minItems: 2
+              maxItems: 2
+              description: "[longitude, latitude]"
+              example: [7.64812, 11.15785]
+        category:
+          type:
+            - string
+            - "null"
+          example: GATE
+        description:
+          type:
+            - string
+            - "null"
+          example: Main campus commercial motor park and entry gate.
+        is_active:
+          type:
+            - boolean
+            - "null"
+          example: true
+        is_development_placeholder:
+          type:
+            - boolean
+            - "null"
+          example: true
+
+    LandmarkListResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - count
+        - landmarks
+      properties:
+        count:
+          type:
+            - integer
+            - "null"
+          example: 8
+        landmarks:
+          type:
+            - array
+            - "null"
+          items:
+            $ref: '#/components/schemas/Landmark'
+
+    QuoteRequest:
+      type:
+        - object
+        - "null"
+      required:
+        - vehicle_category
+      properties:
+        pickup_landmark_id:
+          type:
+            - string
+            - "null"
+          description: 24-character hex ObjectId of pickup landmark
+          example: 660c1b4f1b8a9c0012a1b010
+        pickup_code:
+          type:
+            - string
+            - "null"
+          description: Landmark code of pickup landmark
+          example: LND_SAMARU_NORTH_GATE
+        destination_landmark_id:
+          type:
+            - string
+            - "null"
+          description: 24-character hex ObjectId of destination landmark
+          example: 660c1b4f1b8a9c0012a1b011
+        destination_code:
+          type:
+            - string
+            - "null"
+          description: Landmark code of destination landmark
+          example: LND_SAMARU_SENATE
+        vehicle_category:
+          type:
+            - string
+            - "null"
+          enum: [CAR, TRICYCLE, MOTORCYCLE]
+          example: TRICYCLE
+
+    FareBreakdown:
+      type:
+        - object
+        - "null"
+      required:
+        - base_fare
+        - distance_fare
+        - duration_fare
+        - minimum_fare
+        - total_fare
+        - currency
+      properties:
+        base_fare:
+          type:
+            - number
+            - "null"
+          example: 100.0
+        distance_fare:
+          type:
+            - number
+            - "null"
+          example: 90.0
+        duration_fare:
+          type:
+            - number
+            - "null"
+          example: 60.0
+        minimum_fare:
+          type:
+            - number
+            - "null"
+          example: 100.0
+        raw_total:
+          type:
+            - number
+            - "null"
+          example: 250.0
+        total_fare:
+          type:
+            - number
+            - "null"
+          example: 250.0
+        currency:
+          type:
+            - string
+            - "null"
+          example: NGN
+        is_unapproved_development_estimate:
+          type:
+            - boolean
+            - "null"
+          example: true
+
+    Quote:
+      type:
+        - object
+        - "null"
+      required:
+        - id
+        - pickup
+        - destination
+        - vehicle_category
+        - distance_meters
+        - duration_seconds
+        - fare_breakdown
+        - price_lock_hash
+        - is_expired
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type:
+            - string
+            - "null"
+          example: 671fd6251410f8fa8bc3201a
+        user_id:
+          type:
+            - string
+            - "null"
+          example: 660c1a2f1b8a9c0012a1b001
+        pickup:
+          type:
+            - object
+            - "null"
+          properties:
+            id:
+              type:
+                - string
+                - "null"
+            code:
+              type:
+                - string
+                - "null"
+            name:
+              type:
+                - string
+                - "null"
+            campus:
+              type:
+                - string
+                - "null"
+            coordinates:
+              type:
+                - array
+                - "null"
+              items:
+                type:
+                  - number
+                  - "null"
+        destination:
+          type:
+            - object
+            - "null"
+          properties:
+            id:
+              type:
+                - string
+                - "null"
+            code:
+              type:
+                - string
+                - "null"
+            name:
+              type:
+                - string
+                - "null"
+            campus:
+              type:
+                - string
+                - "null"
+            coordinates:
+              type:
+                - array
+                - "null"
+              items:
+                type:
+                  - number
+                  - "null"
+        vehicle_category:
+          type:
+            - string
+            - "null"
+          example: TRICYCLE
+        distance_meters:
+          type:
+            - integer
+            - "null"
+          example: 1800
+        duration_seconds:
+          type:
+            - integer
+            - "null"
+          example: 360
+        fare_breakdown:
+          $ref: '#/components/schemas/FareBreakdown'
+        price_lock_hash:
+          type:
+            - string
+            - "null"
+          example: 3073f063ca7c1dd171990632505b8c9121d1b2bb6bfc6ccd608e7446aa1d7e6f
+        is_expired:
+          type:
+            - boolean
+            - "null"
+          example: false
+        expires_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-10-28T14:15:00+00:00"
+        created_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-10-28T14:10:00+00:00"
+
+    QuoteResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - message
+        - quote
+      properties:
+        message:
+          type:
+            - string
+            - "null"
+          example: Fare quote generated successfully.
+        quote:
+          $ref: '#/components/schemas/Quote'
+        guest_booking_token:
+          type:
+            - string
+            - "null"
+          description: Issued only for unauthenticated guest quote requests
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+
+    RideBookingRequest:
+      type:
+        - object
+        - "null"
+      required:
+        - quote_id
+      properties:
+        quote_id:
+          type:
+            - string
+            - "null"
+          description: 24-character hexadecimal ObjectId of the locked fare quote
+          example: 671fd6251410f8fa8bc3201a
+        notes:
+          type:
+            - string
+            - "null"
+          maxLength: 250
+          example: Waiting near North Gate security booth
+        guest_booking_token:
+          type:
+            - string
+            - "null"
+          description: Optional token in JSON body if not passed via headers
+
+    Ride:
+      type:
+        - object
+        - "null"
+      required:
+        - id
+        - ride_code
+        - status
+        - passenger_type
+        - pickup
+        - destination
+        - vehicle_category
+        - fare
+        - created_at
+      properties:
+        id:
+          type:
+            - string
+            - "null"
+          example: 671fd6251410f8fa8bc3201f
+        ride_code:
+          type:
+            - string
+            - "null"
+          example: ABU-RIDE-20261028-C3201F
+        status:
+          type:
+            - string
+            - "null"
+          enum: [REQUESTING, DRIVER_ASSIGNED, DRIVER_ARRIVED, TRIP_IN_PROGRESS, COMPLETED, CANCELLED]
+          example: REQUESTING
+        passenger_type:
+          type:
+            - string
+            - "null"
+          enum: [AUTHENTICATED, GUEST]
+          example: AUTHENTICATED
+        passenger:
+          type:
+            - object
+            - "null"
+          properties:
+            name:
+              type:
+                - string
+                - "null"
+              example: Fatima Usman
+            phone:
+              type:
+                - string
+                - "null"
+              example: "+2348031234567"
+        driver_id:
+          type:
+            - string
+            - "null"
+          example: 660c1b4f1b8a9c0012a1b099
+        driver_info:
+          type:
+            - object
+            - "null"
+          properties:
+            name:
+              type:
+                - string
+                - "null"
+              example: Garba Usman
+            phone:
+              type:
+                - string
+                - "null"
+              example: "+2348029876543"
+        vehicle_info:
+          type:
+            - object
+            - "null"
+          properties:
+            plate_number:
+              type:
+                - string
+                - "null"
+              example: ABU-SMR-204
+            make:
+              type:
+                - string
+                - "null"
+              example: TVS
+            model:
+              type:
+                - string
+                - "null"
+              example: King Deluxe
+            color:
+              type:
+                - string
+                - "null"
+              example: Green
+        pickup:
+          type:
+            - object
+            - "null"
+          properties:
+            id:
+              type:
+                - string
+                - "null"
+            code:
+              type:
+                - string
+                - "null"
+            name:
+              type:
+                - string
+                - "null"
+            campus:
+              type:
+                - string
+                - "null"
+            coordinates:
+              type:
+                - array
+                - "null"
+              items:
+                type:
+                  - number
+                  - "null"
+        destination:
+          type:
+            - object
+            - "null"
+          properties:
+            id:
+              type:
+                - string
+                - "null"
+            code:
+              type:
+                - string
+                - "null"
+            name:
+              type:
+                - string
+                - "null"
+            campus:
+              type:
+                - string
+                - "null"
+            coordinates:
+              type:
+                - array
+                - "null"
+              items:
+                type:
+                  - number
+                  - "null"
+        vehicle_category:
+          type:
+            - string
+            - "null"
+          example: TRICYCLE
+        fare:
+          type:
+            - object
+            - "null"
+          properties:
+            total_fare:
+              type:
+                - number
+                - "null"
+              example: 250.0
+            currency:
+              type:
+                - string
+                - "null"
+              example: NGN
+        notes:
+          type:
+            - string
+            - "null"
+        created_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-10-28T14:10:30+00:00"
+
+    RideResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - message
+        - ride
+      properties:
+        message:
+          type:
+            - string
+            - "null"
+          example: Ride booked successfully.
+        ride:
+          $ref: '#/components/schemas/Ride'
+
+    AvailableOffersResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - count
+        - available_offers
+      properties:
+        count:
+          type:
+            - integer
+            - "null"
+          example: 1
+        available_offers:
+          type:
+            - array
+            - "null"
+          items:
+            type:
+              - object
+              - "null"
+            required:
+              - id
+              - ride_code
+              - status
+              - vehicle_category
+              - pickup
+              - destination
+              - distance_meters
+              - duration_seconds
+              - fare
+              - created_at
+            properties:
+              id:
+                type:
+                  - string
+                  - "null"
+              ride_code:
+                type:
+                  - string
+                  - "null"
+              status:
+                type:
+                  - string
+                  - "null"
+                example: REQUESTING
+              vehicle_category:
+                type:
+                  - string
+                  - "null"
+                example: TRICYCLE
+              pickup:
+                type:
+                  - object
+                  - "null"
+                properties:
+                  name:
+                    type:
+                      - string
+                      - "null"
+                  campus:
+                    type:
+                      - string
+                      - "null"
+                  coordinates:
+                    type:
+                      - array
+                      - "null"
+                    items:
+                      type:
+                        - number
+                        - "null"
+              destination:
+                type:
+                  - object
+                  - "null"
+                properties:
+                  name:
+                    type:
+                      - string
+                      - "null"
+                  campus:
+                    type:
+                      - string
+                      - "null"
+                  coordinates:
+                    type:
+                      - array
+                      - "null"
+                    items:
+                      type:
+                        - number
+                        - "null"
+              distance_meters:
+                type:
+                  - integer
+                  - "null"
+              duration_seconds:
+                type:
+                  - integer
+                  - "null"
+              fare:
+                type:
+                  - object
+                  - "null"
+                properties:
+                  total_fare:
+                    type:
+                      - number
+                      - "null"
+                  currency:
+                    type:
+                      - string
+                      - "null"
+              created_at:
+                type:
+                  - string
+                  - "null"
+
+    RideAcceptRequest:
+      type:
+        - object
+        - "null"
+      properties:
+        offer_id:
+          type:
+            - string
+            - "null"
+          description: Optional dispatch offer ID to explicitly bind acceptance
+
+    DriverArrivalRequest:
+      type:
+        - object
+        - "null"
+      properties:
+        latitude:
+          type:
+            - number
+            - "null"
+          format: float
+          example: 11.15782
+        longitude:
+          type:
+            - number
+            - "null"
+          format: float
+          example: 7.64811
+        timestamp:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-10-28T14:12:00+00:00"
+
+    ArrivalVerificationDetails:
+      type:
+        - object
+        - "null"
+      required:
+        - calculated_distance_meters
+        - geofence_threshold_meters
+        - is_within_geofence
+      properties:
+        calculated_distance_meters:
+          type:
+            - number
+            - "null"
+          example: 2.48
+        geofence_threshold_meters:
+          type:
+            - number
+            - "null"
+          example: 100.0
+        is_within_geofence:
+          type:
+            - boolean
+            - "null"
+          example: true
+
+    RideArrivalResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - message
+        - ride
+        - arrival_verification
+      properties:
+        message:
+          type:
+            - string
+            - "null"
+          example: Driver arrival verified successfully.
+        ride:
+          $ref: '#/components/schemas/Ride'
+        arrival_verification:
+          $ref: '#/components/schemas/ArrivalVerificationDetails'
+
+    RideCancelRequest:
+      type:
+        - object
+        - "null"
+      properties:
+        reason:
+          type:
+            - string
+            - "null"
+          maxLength: 250
+          example: Passenger cancelled due to delay
+
+    DriverLocationRequest:
+      type:
+        - object
+        - "null"
+      required:
+        - latitude
+        - longitude
+      properties:
+        latitude:
+          type:
+            - number
+            - "null"
+          format: float
+          minimum: -90.0
+          maximum: 90.0
+          example: 11.15785
+        longitude:
+          type:
+            - number
+            - "null"
+          format: float
+          minimum: -180.0
+          maximum: 180.0
+          example: 7.64812
+        heading:
+          type:
+            - number
+            - "null"
+          format: float
+          minimum: 0.0
+          maximum: 360.0
+          example: 180.0
+        speed:
+          type:
+            - number
+            - "null"
+          format: float
+          example: 22.0
+        timestamp:
+          type:
+            - string
+            - "null"
+          format: date-time
+          example: "2026-10-28T14:12:00+00:00"
+
+    DriverLocationResponse:
+      type:
+        - object
+        - "null"
+      required:
+        - message
+        - location
+      properties:
+        message:
+          type:
+            - string
+            - "null"
+          example: Location updated successfully.
+        location:
+          type:
+            - object
+            - "null"
+          properties:
+            latitude:
+              type:
+                - number
+                - "null"
+            longitude:
+              type:
+                - number
+                - "null"
+            heading:
+              type:
+                - number
+                - "null"
+            speed:
+              type:
+                - number
+                - "null"
+            timestamp:
+              type: string
+
+    HealthResponse:
+      type: object
+      required:
+        - service
+        - status
+        - version
+        - timestamp
+        - components
+      properties:
+        service:
+          type: string
+          example: ABU Ride API
+        status:
+          type: string
+          example: healthy
+        version:
+          type: string
+          example: 0.2.0-milestone2
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-10-28T14:59:04.490944+00:00"
+        components:
+          type: object
+          required:
+            - api
+            - database
+          properties:
+            api:
+              type: object
+              required:
+                - status
+              properties:
+                status:
+                  type: string
+                  example: up
+            database:
+              type: object
+              required:
+                - status
+                - database
+              properties:
+                status:
+                  type: string
+                  example: connected
+                database:
+                  type: string
+                  example: abu_ride
+
+    ActiveRideResponse:
+      type: object
+      required:
+        - active_ride
+      properties:
+        active_ride:
+          anyOf:
+            - $ref: '#/components/schemas/Ride'
+            - type: 'null'
+          description: Caller's currently active ride or null
+
+    DriverOperationalProfile:
+      type: object
+      required:
+        - driver_id
+        - approval_status
+        - is_approved
+        - is_active
+        - is_suspended
+        - is_available
+        - vehicle_category
+        - vehicle_details
+        - authorized_campuses
+      properties:
+        driver_id:
+          type: string
+          example: "660c1b4f1b8a9c0012a1b099"
+        approval_status:
+          type: string
+          enum: [APPROVED, PENDING, REJECTED, SUSPENDED]
+          example: APPROVED
+        is_approved:
+          type: boolean
+          example: true
+        is_active:
+          type: boolean
+          example: true
+        is_suspended:
+          type: boolean
+          example: false
+        is_available:
+          type: boolean
+          example: true
+        active_ride_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          example: null
+        vehicle_category:
+          type: string
+          enum: [TRICYCLE, SEDAN, MOTORCYCLE]
+          example: TRICYCLE
+        vehicle_details:
+          type: object
+          required:
+            - plate_number
+          properties:
+            plate_number:
+              type: string
+              example: ABU-SMR-204
+            make:
+              type: string
+              example: TVS
+            model:
+              type: string
+              example: King Deluxe
+            color:
+              type: string
+              example: Green
+        authorized_campuses:
+          type: array
+          items:
+            type: string
+            enum: [SAMARU, KONGO, ALL]
+          example: [SAMARU]
+        status:
+          type: string
+          example: ACTIVE
+        updated_at:
+          type: string
+          format: date-time
+          example: "2026-10-28T14:15:00+00:00"
+
+    DriverProfileResponse:
+      type: object
+      required:
+        - driver_profile
+      properties:
+        driver_profile:
+          $ref: '#/components/schemas/DriverOperationalProfile'
+
+    DriverAvailabilityRequest:
+      type: object
+      required:
+        - is_available
+      properties:
+        is_available:
+          type: boolean
+          description: Desired availability state (true for online, false for offline)
+          example: true
+
+    DriverAvailabilityResponse:
+      type: object
+      required:
+        - message
+        - driver_id
+        - is_available
+        - updated_at
+      properties:
+        message:
+          type: string
+          example: Driver availability set to available.
+        driver_id:
+          type: string
+          example: "660c1b4f1b8a9c0012a1b099"
+        is_available:
+          type: boolean
+          example: true
+        updated_at:
+          type: string
+          format: date-time
+          example: "2026-10-28T14:15:00+00:00"
+

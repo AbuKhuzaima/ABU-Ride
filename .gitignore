@@ -1,0 +1,52 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+**/key.properties
+**/google-services.json
+
+# Python environments, bytecode, and test output
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Flutter/Dart generated files and build output
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/build/
+**/coverage/
+**/android/.gradle/
+**/android/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+
+# Local databases and logs
+mongo_data/
+*.log
+
+# Local Android package and root build artifacts
+*.apk
+*.xapk
+/manifest.json
+/icon.png
+
+# Keep only API & Socket.IO contracts from research/ for the clean core repo
+/research/*
+!/research/abu_ride_openapi.yaml
+!/research/abu_ride_socketio_contract.md
+
+# Editor and local agent state
+.idea/
+.vscode/
+.agent/
+.agents/
